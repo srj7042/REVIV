@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/index.js';
@@ -73,5 +74,68 @@ describe('REVIV REST API Integration', () => {
 
     expect(metricsRes.status).toBe(200);
     expect(metricsRes.body.data.totalExecutions).toBeGreaterThanOrEqual(1);
+  });
+
+  it('returns 400 on validation errors and 404 on missing resources', async () => {
+    const badExec = await request(app)
+      .post('/api/v1/executions')
+      .set('x-tenant-id', 'test-tenant-api')
+      .send({ maxRetries: 1 }); // missing workflowId
+
+    expect(badExec.status).toBe(400);
+    expect(badExec.body.error.code).toBe('VALIDATION_ERROR');
+
+    const badPolicy = await request(app)
+      .put('/api/v1/policies')
+      .set('x-tenant-id', 'test-tenant-api')
+      .send({ maxRetries: -5 });
+
+    expect(badPolicy.status).toBe(400);
+
+    const badStepParam = await request(app)
+      .post('/api/v1/executions/some-id/steps/not-a-number/retry')
+      .set('x-tenant-id', 'test-tenant-api');
+
+    expect(badStepParam.status).toBe(400);
+
+    const missingStart = await request(app)
+      .post('/api/v1/executions/nonexistent-id/start')
+      .set('x-tenant-id', 'test-tenant-api');
+
+    expect(missingStart.status).toBe(404);
+  });
+
+  it('enforces HMAC-SHA256 webhook signature when REVIV_WEBHOOK_SECRET is configured', async () => {
+    const prevSecret = process.env.REVIV_WEBHOOK_SECRET;
+    process.env.REVIV_WEBHOOK_SECRET = 'test-webhook-secret-key';
+
+    try {
+      const payload = { event: 'EXECUTION_FAILED', data: { executionId: 'exec-1' } };
+      const validSig = createHmac('sha256', 'test-webhook-secret-key')
+        .update(JSON.stringify(payload))
+        .digest('hex');
+
+      const missingSig = await request(app).post('/api/v1/webhooks/trigger').send(payload);
+      expect(missingSig.status).toBe(401);
+
+      const invalidSig = await request(app)
+        .post('/api/v1/webhooks/trigger')
+        .set('x-reviv-signature', 'deadbeef')
+        .send(payload);
+      expect(invalidSig.status).toBe(401);
+
+      const validRes = await request(app)
+        .post('/api/v1/webhooks/trigger')
+        .set('x-reviv-signature', `sha256=${validSig}`)
+        .send(payload);
+      expect(validRes.status).toBe(200);
+      expect(validRes.body.data.received).toBe(true);
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.REVIV_WEBHOOK_SECRET;
+      } else {
+        process.env.REVIV_WEBHOOK_SECRET = prevSecret;
+      }
+    }
   });
 });

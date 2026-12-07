@@ -36,12 +36,46 @@ export function createExecutionsRouter(coordinator: RevivExecutionCoordinator, r
     }
   });
 
+  const ListQuerySchema = z.object({
+    state: z.string().optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    offset: z.coerce.number().int().min(0).default(0),
+  });
+
+  const CheckpointSchema = z.object({
+    workflowState: z.record(z.unknown()).default({}),
+    lastCompletedStepNumber: z.number().int().min(0),
+    metadata: z.record(z.unknown()).optional(),
+  });
+
+  const ResumeSchema = z.object({
+    checkpointId: z.string().min(1),
+  });
+
+  const RecordStepSchema = z.object({
+    stepNumber: z.number().int().min(1),
+    stepName: z.string().min(1),
+    toolName: z.string().optional(),
+    sideEffectType: z
+      .enum(['READ_ONLY', 'IDEMPOTENT_WRITE', 'NON_IDEMPOTENT_WRITE', 'IRREVERSIBLE'])
+      .optional(),
+    idempotencyKey: z.string().optional(),
+    inputPayload: z.record(z.unknown()).default({}),
+  });
+
+  const RecordStepResultSchema = z.object({
+    isSuccess: z.boolean(),
+    outputResult: z.record(z.unknown()).optional(),
+    errorMessage: z.string().optional(),
+    errorDetails: z.record(z.unknown()).optional(),
+  });
+
+  const StepNumberParamSchema = z.coerce.number().int().min(1);
+
   // GET /api/v1/executions - List executions
   router.get('/', async (req: Request, res: Response, next) => {
     try {
-      const state = req.query.state as string | undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
-      const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+      const { state, limit, offset } = ListQuerySchema.parse(req.query);
 
       const executions = await repo.listExecutions(req.tenantId, { state, limit, offset });
       res.json({
@@ -115,11 +149,12 @@ export function createExecutionsRouter(coordinator: RevivExecutionCoordinator, r
   // POST /api/v1/executions/:id/checkpoints - Create checkpoint
   router.post('/:id/checkpoints', async (req: Request, res: Response, next) => {
     try {
+      const parsed = CheckpointSchema.parse(req.body);
       const checkpoint = await coordinator.createCheckpoint(req.tenantId, {
         executionId: req.params.id,
-        workflowState: req.body.workflowState || {},
-        lastCompletedStepNumber: req.body.lastCompletedStepNumber,
-        metadata: req.body.metadata,
+        workflowState: parsed.workflowState,
+        lastCompletedStepNumber: parsed.lastCompletedStepNumber,
+        metadata: parsed.metadata,
       });
       res.status(201).json({ success: true, data: checkpoint });
     } catch (err) {
@@ -140,11 +175,7 @@ export function createExecutionsRouter(coordinator: RevivExecutionCoordinator, r
   // POST /api/v1/executions/:id/resume - Resume from checkpoint
   router.post('/:id/resume', async (req: Request, res: Response, next) => {
     try {
-      const checkpointId = req.body.checkpointId;
-      if (!checkpointId) {
-        res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'checkpointId is required' } });
-        return;
-      }
+      const { checkpointId } = ResumeSchema.parse(req.body);
       const execution = await coordinator.resumeExecution(req.tenantId, req.params.id, checkpointId);
       res.json({ success: true, data: execution });
     } catch (err) {
@@ -155,14 +186,15 @@ export function createExecutionsRouter(coordinator: RevivExecutionCoordinator, r
   // POST /api/v1/executions/:id/steps - Record step
   router.post('/:id/steps', async (req: Request, res: Response, next) => {
     try {
+      const parsed = RecordStepSchema.parse(req.body);
       const result = await coordinator.recordStep(req.tenantId, {
         executionId: req.params.id,
-        stepNumber: req.body.stepNumber,
-        stepName: req.body.stepName,
-        toolName: req.body.toolName,
-        sideEffectType: req.body.sideEffectType,
-        idempotencyKey: req.body.idempotencyKey,
-        inputPayload: req.body.inputPayload || {},
+        stepNumber: parsed.stepNumber,
+        stepName: parsed.stepName,
+        toolName: parsed.toolName,
+        sideEffectType: parsed.sideEffectType,
+        idempotencyKey: parsed.idempotencyKey,
+        inputPayload: parsed.inputPayload,
       });
       res.status(201).json({ success: true, data: result });
     } catch (err) {
@@ -173,14 +205,15 @@ export function createExecutionsRouter(coordinator: RevivExecutionCoordinator, r
   // POST /api/v1/executions/:id/steps/:stepNumber/result - Record step result
   router.post('/:id/steps/:stepNumber/result', async (req: Request, res: Response, next) => {
     try {
-      const stepNumber = parseInt(req.params.stepNumber, 10);
+      const stepNumber = StepNumberParamSchema.parse(req.params.stepNumber);
+      const parsed = RecordStepResultSchema.parse(req.body);
       const result = await coordinator.recordStepResult(req.tenantId, {
         executionId: req.params.id,
         stepNumber,
-        isSuccess: Boolean(req.body.isSuccess),
-        outputResult: req.body.outputResult,
-        errorMessage: req.body.errorMessage,
-        errorDetails: req.body.errorDetails,
+        isSuccess: parsed.isSuccess,
+        outputResult: parsed.outputResult,
+        errorMessage: parsed.errorMessage,
+        errorDetails: parsed.errorDetails,
       });
       res.json({ success: true, data: result });
     } catch (err) {
@@ -191,7 +224,7 @@ export function createExecutionsRouter(coordinator: RevivExecutionCoordinator, r
   // POST /api/v1/executions/:id/steps/:stepNumber/retry - Retry step
   router.post('/:id/steps/:stepNumber/retry', async (req: Request, res: Response, next) => {
     try {
-      const stepNumber = parseInt(req.params.stepNumber, 10);
+      const stepNumber = StepNumberParamSchema.parse(req.params.stepNumber);
       const execution = await coordinator.retryStep(req.tenantId, req.params.id, stepNumber);
       res.json({ success: true, data: execution });
     } catch (err) {
