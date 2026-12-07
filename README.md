@@ -43,7 +43,8 @@ REVIV acts as an active, controlled recovery orchestrator between AI agents and 
        +-------------------------------------------------------+
                                    |
                                    v
-                      POSTGRESQL + JSONB / REDIS
+                   STORAGE LAYER (IRevivRepository)
+         (In-Memory Store active; PostgreSQL schema & Docker ready)
                                    |
             +----------------------+----------------------+
             |                                             |
@@ -146,3 +147,18 @@ docker-compose up --build
 - OpenAPI Documentation: `http://localhost:8000/api/v1/docs/openapi.json`
 - Remote MCP SSE Server: `http://localhost:3001/sse`
 - SaaS Recovery Dashboard: `http://localhost:3000`
+
+---
+
+## Implementation Status & Roadmap
+
+- **Implemented & Tested**:
+  - `@reviv/core`: 12-state deterministic state machine, SHA-256 checkpoint engine, 10-category failure classifier, idempotency & crash-window manager, Saga compensation manager, and `RevivExecutionCoordinator`.
+  - `@reviv/db`: `IRevivRepository` interface, `RevivMemoryStore` (default runtime store), and normalized PostgreSQL schema (`packages/db/src/migrations/001_initial_schema.sql`).
+  - `@reviv/mcp-server`: Official TypeScript MCP SDK server with 18 tools, 3 resources, and 2 prompts over stdio and HTTP/SSE.
+  - `@reviv/api`: Express REST API (`/api/v1/...`), tenant scoping middleware, and OpenAPI 3.1 spec.
+  - `@reviv/dashboard`: Vite + React + Tailwind dark-theme observability UI.
+- **Planned / Next**:
+  - PostgreSQL repository implementation (`PostgresRevivRepository`) wired into `getRepository()` when `DATABASE_URL` is provided.
+  - Redis / BullMQ background retry & reconciliation workers.
+  - OAuth 2.1 authorization server integration for remote MCP deployments.
