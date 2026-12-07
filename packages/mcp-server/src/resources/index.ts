@@ -33,7 +33,7 @@ export function registerResources(server: Server, coordinator: RevivExecutionCoo
 
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const { uri } = request.params;
-    const tenantId = 'default-tenant';
+    const tenantId = process.env.REVIV_TENANT_ID || 'default-tenant';
 
     try {
       if (uri.startsWith('reviv://executions/')) {

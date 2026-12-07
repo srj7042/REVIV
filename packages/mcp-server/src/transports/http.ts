@@ -11,6 +11,7 @@ export interface HttpMcpServerInstance {
   httpServer: HttpServer;
   coordinator: RevivExecutionCoordinator;
   server: Server;
+  transports: Map<string, SSEServerTransport>;
 }
 
 export function startHttpMcpServer(port: number = 3001): HttpMcpServerInstance {
@@ -18,31 +19,45 @@ export function startHttpMcpServer(port: number = 3001): HttpMcpServerInstance {
   app.use(cors());
 
   const { server, coordinator } = createRevivMcpServer();
-  let transport: SSEServerTransport | null = null;
+  const transports = new Map<string, SSEServerTransport>();
 
-  // SSE stream endpoint
+  // SSE stream endpoint (per-session transport + cleanup)
   app.get('/sse', async (req: Request, res: Response) => {
-    transport = new SSEServerTransport('/messages', res);
-    await server.connect(transport);
+    const sseTransport = new SSEServerTransport('/messages', res);
+    const { server: sessionServer } = createRevivMcpServer({ coordinator });
+    transports.set(sseTransport.sessionId, sseTransport);
+
+    res.on('close', () => {
+      transports.delete(sseTransport.sessionId);
+    });
+
+    await sessionServer.connect(sseTransport);
   });
 
   // Client message POST endpoint
   app.post('/messages', async (req: Request, res: Response) => {
-    if (transport) {
-      await transport.handlePostMessage(req, res);
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+    const sseTransport = transports.get(sessionId);
+    if (sseTransport) {
+      await sseTransport.handlePostMessage(req, res);
     } else {
-      res.status(400).json({ error: 'No active SSE connection found' });
+      res.status(404).json({ error: 'No active SSE session found for sessionId' });
     }
   });
 
   // Health endpoint
   app.get('/health', (req: Request, res: Response) => {
-    res.json({ status: 'ok', service: 'reviv-mcp-http', timestamp: new Date().toISOString() });
+    res.json({
+      status: 'ok',
+      service: 'reviv-mcp-http',
+      activeSessions: transports.size,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   const httpServer = app.listen(port, () => {
     process.stderr.write(`[REVIV MCP] Remote HTTP/SSE server listening on port ${port}\n`);
   });
 
-  return { app, httpServer, coordinator, server };
+  return { app, httpServer, coordinator, server, transports };
 }
