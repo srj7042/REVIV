@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { OperationIdempotencyRecord, OperationState, SideEffectType } from '../types/index.js';
+import { randomUUID } from 'node:crypto';
+import { OperationIdempotencyRecord, SideEffectType } from '../types/index.js';
+import { CheckpointEngine } from './checkpoint.js';
 
 export interface RegisterOperationParams {
   tenantId: string;
@@ -23,20 +24,15 @@ export class IdempotencyManager {
     stepNumber: number,
     payload: Record<string, unknown>
   ): string {
-    const payloadHash = createHash('sha256')
-      .update(JSON.stringify(payload))
-      .digest('hex')
-      .slice(0, 16);
-    return `reviv_idem_${tenantId.slice(0, 8)}_${workflowId.slice(0, 8)}_${stepNumber}_${payloadHash}`;
+    const payloadHash = CheckpointEngine.computeStateHash(payload).slice(0, 16);
+    return `reviv_idem_${tenantId.slice(0, 8)}_${workflowId.slice(0, 8)}_${executionId.slice(0, 8)}_${stepNumber}_${payloadHash}`;
   }
 
   /**
    * Create an initial OperationIdempotencyRecord in EXECUTING state with a lease lock.
    */
   public static createExecutingRecord(params: RegisterOperationParams): OperationIdempotencyRecord {
-    const requestHash = createHash('sha256')
-      .update(JSON.stringify(params.requestPayload))
-      .digest('hex');
+    const requestHash = CheckpointEngine.computeStateHash(params.requestPayload);
 
     const ttl = params.ttlSeconds ?? 3600; // Default 1 hour TTL
     const now = new Date();
@@ -85,7 +81,7 @@ export class IdempotencyManager {
       };
     }
 
-    const currentHash = createHash('sha256').update(JSON.stringify(requestPayload)).digest('hex');
+    const currentHash = CheckpointEngine.computeStateHash(requestPayload);
     if (record.requestHash !== currentHash) {
       return {
         canExecute: false,

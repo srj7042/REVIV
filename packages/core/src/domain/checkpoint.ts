@@ -19,15 +19,20 @@ export class CheckpointEngine {
    */
   public static canonicalJson(obj: unknown): string {
     if (obj === null || typeof obj !== 'object') {
-      return JSON.stringify(obj);
+      return JSON.stringify(obj) ?? 'null';
+    }
+    if (typeof (obj as { toJSON?: () => unknown }).toJSON === 'function') {
+      return this.canonicalJson((obj as { toJSON: () => unknown }).toJSON());
     }
     if (Array.isArray(obj)) {
-      return '[' + obj.map((item) => this.canonicalJson(item)).join(',') + ']';
+      return '[' + obj.map((item) => (item === undefined ? 'null' : this.canonicalJson(item))).join(',') + ']';
     }
-    const keys = Object.keys(obj as Record<string, unknown>).sort();
+    const record = obj as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
     const pairs = keys.map((key) => {
-      const val = (obj as Record<string, unknown>)[key];
-      return JSON.stringify(key) + ':' + this.canonicalJson(val);
+      return JSON.stringify(key) + ':' + this.canonicalJson(record[key]);
     });
     return '{' + pairs.join(',') + '}';
   }
