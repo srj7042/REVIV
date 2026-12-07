@@ -169,8 +169,10 @@ export class RevivMemoryStore implements IRevivRepository {
   // Steps
   // ==========================================
   async recordStep(input: RecordStepInput): Promise<ExecutionStep> {
-    const exec = await this.getExecution(input.tenantId, input.executionId);
-    if (!exec) throw new Error(`Execution ${input.executionId} not found`);
+    const exec = this.executions.get(input.executionId);
+    if (!exec || exec.tenantId !== input.tenantId) {
+      throw new Error(`Execution ${input.executionId} not found`);
+    }
 
     const stepKey = `${input.executionId}:${input.stepNumber}`;
     const now = new Date().toISOString();
@@ -195,7 +197,7 @@ export class RevivMemoryStore implements IRevivRepository {
 
     this.steps.set(stepKey, step);
 
-    // Update execution cursor
+    // Update execution cursor on the persisted record
     exec.currentStepNumber = Math.max(exec.currentStepNumber, input.stepNumber);
     exec.updatedAt = now;
 
@@ -209,6 +211,31 @@ export class RevivMemoryStore implements IRevivRepository {
     );
 
     return { ...step };
+  }
+
+  async updateStep(
+    tenantId: string,
+    executionId: string,
+    stepNumber: number,
+    updates: Partial<ExecutionStep>
+  ): Promise<ExecutionStep> {
+    const stepKey = `${executionId}:${stepNumber}`;
+    const step = this.steps.get(stepKey);
+    if (!step || step.tenantId !== tenantId) {
+      throw new Error(`Step ${stepNumber} not found for execution ${executionId}`);
+    }
+
+    const updated: ExecutionStep = {
+      ...step,
+      ...updates,
+      id: step.id,
+      executionId: step.executionId,
+      tenantId: step.tenantId,
+      stepNumber: step.stepNumber,
+      updatedAt: new Date().toISOString(),
+    };
+    this.steps.set(stepKey, updated);
+    return { ...updated };
   }
 
   async recordStepResult(input: RecordStepResultInput): Promise<ExecutionStep> {
@@ -331,6 +358,9 @@ export class RevivMemoryStore implements IRevivRepository {
   ): Promise<ExecutionCheckpoint> {
     const exec = this.executions.get(executionId);
     if (!exec || exec.tenantId !== tenantId) throw new Error(`Execution ${executionId} not found`);
+    if (ExecutionStateMachine.isTerminal(exec.state)) {
+      throw new Error(`Cannot create checkpoint for terminal execution ${executionId} in state [${exec.state}]`);
+    }
 
     const list = this.checkpoints.get(executionId) || [];
     const nextNum = list.length + 1;

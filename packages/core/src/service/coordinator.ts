@@ -184,7 +184,10 @@ export class RevivExecutionCoordinator {
         toolName: step.toolName,
       });
 
-      step.failureCategory = classification.category;
+      const updatedStep = await this.repo.updateStep(tenantId, params.executionId, params.stepNumber, {
+        failureCategory: classification.category,
+      });
+      step.failureCategory = updatedStep.failureCategory;
 
       // Update execution state to FAILED
       await this.repo.updateExecutionState(tenantId, params.executionId, 'FAILED', exec.stateVersion, {
@@ -330,20 +333,21 @@ export class RevivExecutionCoordinator {
 
     currentExec = await this.repo.updateExecutionState(tenantId, executionId, 'RUNNING', currentExec.stateVersion);
 
-    // Reset step to RUNNING
-    step.status = 'RUNNING';
-    step.operationState = 'EXECUTING';
-    step.retryCount += 1;
-    step.errorMessage = undefined;
-    step.errorDetails = undefined;
-    step.updatedAt = new Date().toISOString();
+    // Persist step reset to RUNNING
+    const updatedStep = await this.repo.updateStep(tenantId, executionId, stepNumber, {
+      status: 'RUNNING',
+      operationState: 'EXECUTING',
+      retryCount: step.retryCount + 1,
+      errorMessage: undefined,
+      errorDetails: undefined,
+    });
 
     await this.repo.appendEvent(
       tenantId,
       executionId,
       exec.workflowId,
       'STEP_RETRIED',
-      { stepNumber, retryCount: step.retryCount },
+      { stepNumber, retryCount: updatedStep.retryCount },
       exec.correlationId
     );
 
@@ -358,6 +362,21 @@ export class RevivExecutionCoordinator {
     const checkpoint = await this.repo.getCheckpoint(tenantId, checkpointId);
     if (!checkpoint) throw new Error(`Checkpoint ${checkpointId} not found`);
 
+    if (checkpoint.executionId !== executionId) {
+      throw new Error(
+        `Checkpoint ${checkpointId} belongs to execution ${checkpoint.executionId}, not ${executionId}`
+      );
+    }
+
+    if (
+      exec.state !== 'FAILED' &&
+      exec.state !== 'NEEDS_RECONCILIATION' &&
+      exec.state !== 'RECOVERING' &&
+      exec.state !== 'PAUSED'
+    ) {
+      throw new Error(`Execution ${executionId} in state [${exec.state}] cannot be resumed`);
+    }
+
     // Verify integrity
     const integrity = CheckpointEngine.validateIntegrity(checkpoint);
     if (!integrity.valid) {
@@ -370,7 +389,7 @@ export class RevivExecutionCoordinator {
       throw new Error(`Checkpoint incompatible: ${compat.reason}`);
     }
 
-    // Transition state: FAILED/RECOVERING -> RECOVERING -> RUNNING
+    // Transition state: FAILED/NEEDS_RECONCILIATION -> RECOVERING -> RUNNING, or PAUSED/RECOVERING -> RUNNING
     let currentExec = exec;
     if (currentExec.state === 'FAILED' || currentExec.state === 'NEEDS_RECONCILIATION') {
       currentExec = await this.repo.updateExecutionState(tenantId, executionId, 'RECOVERING', currentExec.stateVersion, {
@@ -457,6 +476,9 @@ export class RevivExecutionCoordinator {
       compensationPayload: Record<string, unknown>;
     }
   ): Promise<CompensationHandler> {
+    const exec = await this.repo.getExecution(tenantId, params.executionId);
+    if (!exec) throw new Error(`Execution ${params.executionId} not found`);
+
     const handler = CompensationManager.registerHandler({
       tenantId,
       executionId: params.executionId,

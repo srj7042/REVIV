@@ -123,4 +123,50 @@ describe('RevivMemoryStore', () => {
     const latest = await store.getLatestCheckpoint('tenant-1', exec.id);
     expect(latest?.id).toBe(checkpoint.id);
   });
+
+  it('persists currentStepNumber on execution and updates steps via updateStep', async () => {
+    const store = new RevivMemoryStore();
+    const exec = await store.createExecution({
+      tenantId: 'tenant-1',
+      workflowId: 'wf-step-cursor',
+    });
+
+    await store.updateExecutionState('tenant-1', exec.id, 'READY');
+    await store.updateExecutionState('tenant-1', exec.id, 'RUNNING');
+
+    await store.recordStep({
+      tenantId: 'tenant-1',
+      executionId: exec.id,
+      stepNumber: 3,
+      stepName: 'Step 3',
+      inputPayload: {},
+    });
+
+    const persistedExec = await store.getExecution('tenant-1', exec.id);
+    expect(persistedExec?.currentStepNumber).toBe(3);
+
+    await store.updateStep('tenant-1', exec.id, 3, {
+      status: 'FAILED',
+      retryCount: 2,
+      failureCategory: 'TIMEOUT',
+    });
+
+    const persistedStep = await store.getStep('tenant-1', exec.id, 3);
+    expect(persistedStep?.status).toBe('FAILED');
+    expect(persistedStep?.retryCount).toBe(2);
+    expect(persistedStep?.failureCategory).toBe('TIMEOUT');
+  });
+
+  it('rejects checkpoint creation for terminal executions', async () => {
+    const store = new RevivMemoryStore();
+    const exec = await store.createExecution({
+      tenantId: 'tenant-1',
+      workflowId: 'wf-terminal',
+    });
+    await store.updateExecutionState('tenant-1', exec.id, 'CANCELLED');
+
+    await expect(
+      store.createCheckpoint('tenant-1', exec.id, { done: true }, 0)
+    ).rejects.toThrow(/terminal execution/i);
+  });
 });
