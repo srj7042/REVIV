@@ -40,13 +40,14 @@ describe('ExecutionStateMachine', () => {
 });
 
 describe('CheckpointEngine', () => {
-  it('generates consistent SHA-256 hash regardless of object key order', () => {
-    const stateA = { b: 2, a: 1, c: { y: 'hello', x: 'world' } };
+  it('generates consistent SHA-256 hash regardless of object key order and omits undefined keys', () => {
+    const stateA = { b: 2, a: 1, unused: undefined, c: { y: 'hello', x: 'world' } };
     const stateB = { a: 1, c: { x: 'world', y: 'hello' }, b: 2 };
 
     const hashA = CheckpointEngine.computeStateHash(stateA);
     const hashB = CheckpointEngine.computeStateHash(stateB);
     expect(hashA).toBe(hashB);
+    expect(() => JSON.parse(CheckpointEngine.canonicalJson(stateA))).not.toThrow();
   });
 
   it('validates checkpoint cryptographic integrity', () => {
@@ -186,6 +187,32 @@ describe('IdempotencyManager', () => {
 
     expect(evaluation.canExecute).toBe(true);
     expect(evaluation.requiresReconciliation).toBe(false);
+  });
+
+  it('uses canonical hashing for key-order invariance and scopes keys per executionId', () => {
+    const k1 = IdempotencyManager.generateKey('tenant-1', 'wf-1', 'exec-1111', 1, { a: 1, b: 2 });
+    const k2 = IdempotencyManager.generateKey('tenant-1', 'wf-1', 'exec-1111', 1, { b: 2, a: 1 });
+    const kOtherExec = IdempotencyManager.generateKey('tenant-1', 'wf-1', 'exec-2222', 1, { a: 1, b: 2 });
+
+    expect(k1).toBe(k2);
+    expect(k1).not.toBe(kOtherExec);
+
+    const record = IdempotencyManager.createExecutingRecord({
+      tenantId: 'tenant-1',
+      executionId: 'exec-1111',
+      stepId: 'step-1',
+      operationName: 'charge_card',
+      sideEffectType: 'IDEMPOTENT_WRITE',
+      requestPayload: { amount: 100, currency: 'USD' },
+    });
+    record.operationState = 'SUCCEEDED';
+    record.responsePayload = { ok: true };
+
+    const safety = IdempotencyManager.evaluateExecutionSafety(record, 'IDEMPOTENT_WRITE', {
+      currency: 'USD',
+      amount: 100,
+    });
+    expect(safety.cachedResponse).toEqual({ ok: true });
   });
 });
 
