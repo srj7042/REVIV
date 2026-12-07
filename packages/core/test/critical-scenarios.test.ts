@@ -383,4 +383,42 @@ describe('REVIV 10 Critical Failure Recovery Scenarios', () => {
     expect(plan.recommendedStrategy).toBe('ESCALATE');
     expect(plan.blockingReasons[0]).toMatch(/retry budget exhausted/i);
   });
+
+  it('Scenario 11: Rejects cross-execution checkpoint injection and persists retried step state', async () => {
+    const store = new RevivMemoryStore();
+    const coord = new RevivExecutionCoordinator(store);
+
+    const execA = await coord.createExecution({ tenantId: 'tenant-1', workflowId: 'wf-a' });
+    const execB = await coord.createExecution({ tenantId: 'tenant-1', workflowId: 'wf-b' });
+    await coord.startExecution('tenant-1', execA.id);
+    await coord.startExecution('tenant-1', execB.id);
+
+    await coord.recordStep('tenant-1', { executionId: execA.id, stepNumber: 1, stepName: 'Step A', inputPayload: {} });
+    await coord.recordStepResult('tenant-1', {
+      executionId: execA.id,
+      stepNumber: 1,
+      isSuccess: false,
+      errorMessage: 'ECONNRESET',
+    });
+
+    const cpB = await coord.createCheckpoint('tenant-1', {
+      executionId: execB.id,
+      workflowState: { secret: 'from-B' },
+      lastCompletedStepNumber: 1,
+    });
+
+    // Attempting to resume execA with execB's checkpoint must fail
+    await expect(coord.resumeExecution('tenant-1', execA.id, cpB.id)).rejects.toThrow(/belongs to execution/);
+
+    // Verify failureCategory was persisted on failed step
+    const failedStep = await store.getStep('tenant-1', execA.id, 1);
+    expect(failedStep?.failureCategory).toBe('TRANSIENT_NETWORK');
+
+    // Retry step and verify step status & retryCount are persisted in store
+    await coord.retryStep('tenant-1', execA.id, 1);
+    const retriedStep = await store.getStep('tenant-1', execA.id, 1);
+    expect(retriedStep?.status).toBe('RUNNING');
+    expect(retriedStep?.retryCount).toBe(1);
+    expect(retriedStep?.errorMessage).toBeUndefined();
+  });
 });

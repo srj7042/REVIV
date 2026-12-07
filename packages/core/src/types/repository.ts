@@ -69,6 +69,12 @@ export interface IRevivRepository {
 
   recordStep(input: RecordStepInput): Promise<ExecutionStep>;
   recordStepResult(input: RecordStepResultInput): Promise<ExecutionStep>;
+  updateStep(
+    tenantId: string,
+    executionId: string,
+    stepNumber: number,
+    updates: Partial<ExecutionStep>
+  ): Promise<ExecutionStep>;
   getStep(tenantId: string, executionId: string, stepNumber: number): Promise<ExecutionStep | null>;
   listSteps(tenantId: string, executionId: string): Promise<ExecutionStep[]>;
 
