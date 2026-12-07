@@ -171,4 +171,30 @@ describe('REVIV MCP Server Integration', () => {
     expect(resumedExec.currentStepNumber).toBe(1);
     expect(resumedExec.currentStateSnapshot.ledgerLoaded).toBe(true);
   });
+
+  it('validates tool inputs with Zod and exposes MCP safety annotations', async () => {
+    const { server } = createRevivMcpServer();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test-validator', version: '1.0.0' }, { capabilities: {} });
+
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    const toolsResponse = await client.listTools();
+    for (const tool of toolsResponse.tools) {
+      expect(tool.annotations).toBeDefined();
+    }
+    const getExecTool = toolsResponse.tools.find((t) => t.name === 'get_execution');
+    expect(getExecTool?.annotations?.readOnlyHint).toBe(true);
+    const cancelTool = toolsResponse.tools.find((t) => t.name === 'cancel_execution');
+    expect(cancelTool?.annotations?.destructiveHint).toBe(true);
+
+    // Invalid create_execution missing required workflowId
+    const badRes = await client.callTool({
+      name: 'create_execution',
+      arguments: { tenantId: 'tenant-test' },
+    });
+    expect(badRes.isError).toBe(true);
+    expect((badRes.content[0] as any).text).toContain('VALIDATION_ERROR');
+  });
 });
